@@ -105,6 +105,27 @@ def _parse_multipart_response(raw: bytes) -> dict[str, Any]:
     return json.loads(text[start : end + 1])
 
 
+class MatrixAPIError(RuntimeError):
+    """Matrix answered the batch request with an error body (e.g. HTTP 400 inside the multipart envelope)."""
+
+
+def _raise_on_api_error(body: dict[str, Any]) -> dict[str, Any]:
+    """The outer batch call returns 200 even when the inner request failed.
+
+    Without this check an inner error such as INVALID_ARGUMENT looks like a
+    search with zero solutions.
+    """
+    err = body.get("error") if isinstance(body, dict) else None
+    if err:
+        if isinstance(err, dict):
+            code = err.get("code", "?")
+            status = err.get("status", "")
+            message = err.get("message", "")
+            raise MatrixAPIError(f"Matrix API error {code} {status}: {message}".strip())
+        raise MatrixAPIError(f"Matrix API error: {err!r}")
+    return body
+
+
 @dataclass
 class Slice:
     """One leg of a trip. For one-way: just the outbound. For round-trip: two.
@@ -200,7 +221,6 @@ def build_search_body(
         "pax": (pax or PaxCount()).to_payload(),
         "slices": [s.to_payload() for s in slices],
         "firstDayOfWeek": "SUNDAY",
-        "internalUser": False,
         "sliceIndex": 0,
         "sorts": sorts,
         # Matrix uses 'PREMIUM-COACH' (hyphen) on the wire even though every
@@ -265,7 +285,7 @@ class MatrixClient:
             headers={"Content-Type": "text/plain; charset=UTF-8"},
         )
         resp.raise_for_status()
-        return _parse_multipart_response(resp.content)
+        return _raise_on_api_error(_parse_multipart_response(resp.content))
 
     def search(
         self,
@@ -399,7 +419,6 @@ class MatrixClient:
                 "pax": (pax or PaxCount()).to_payload(),
                 "slices": [s.to_payload() for s in slices],
                 "firstDayOfWeek": "SUNDAY",
-                "internalUser": False,
                 "sliceIndex": 0,
                 "sorts": sorts,
                 "solution": f"{solution_set}/{solution_id}",
